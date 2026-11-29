@@ -23,7 +23,6 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
 
     @Environment(\.chatTheme) private var theme
     @Environment(\.dismiss) var dismiss
-    @Environment(\.chatSize) private var chatSize
 
     @StateObject private var keyboardState = KeyboardState()
     @StateObject var viewModel: ChatViewModel
@@ -39,7 +38,8 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
     
     /// The message whose menu we're presenting
     var message: Message
-    /// The original message frame (the row / cell)
+    /// The row's frame in the window. The menu lifts the row from here, at the row's width,
+    /// because the chat need not fill the window (a centered column on iPad, a panel).
     var cellFrame: CGRect
     /// Leading / Trailing message alignment
     var alignment: MessageMenuAlignment
@@ -69,9 +69,6 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
     /// The vertical offset necessary to ensure the message, and it's surrounding components,
     /// are visible on screen, and within the vertical safeAreaInsets.
     @State private var verticalOffset: CGFloat = 0
-    /// The horizontal offset necessary to ensure the message, and it's surrounding components,
-    /// are visible on screen, and within the horizontal safeAreaInsets.
-    @State private var horizontalOffset: CGFloat = 0
     /// Used to store the previous `verticalOffset` when launching the emoji keyboard
     @State private var lastVerticalOffset: CGFloat = 0
     
@@ -86,9 +83,12 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
     /// Either a VStack or a ScrollView
     @State private var menuStyle: MenuStyle = .vStack
     
-    /// The Rendered MessageFrame Size
-    /// - Note: These get populated during the `.prepare` viewState
+    /// Where the lifted row starts out: over its row in the chat, bottoms aligned, because a
+    /// row can leave out a reply quote above its bubble while in the menu.
     @State private var messageFrame: CGRect = .zero
+    /// The heights of the lifted row and the time under it, measured during `.prepare`.
+    @State private var liftedRowHeight: CGFloat = .zero
+    @State private var timestampHeight: CGFloat = .zero
     @State private var messageMenuFrame: CGRect = .zero
     @State private var reactionSelectionHeight: CGFloat = .zero
     @State private var reactionOverviewHeight: CGFloat = .zero
@@ -104,7 +104,6 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
     
     /// Dynamic padding amounts
     @State private var reactionSelectionBottomPadding: CGFloat = 0
-    @State private var messageTopPadding: CGFloat = 0
     /// Dynamic opacity vars
     @State private var messageMenuOpacity: CGFloat = 0.0
     @State private var backgroundOpacity: CGFloat = 0.0
@@ -121,10 +120,11 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
         dismissSelf(rt)
     }
     
-    private var chatViewFrame: CGRect { CGRect(origin: .zero, size: chatSize) }
+    /// The menu covers the window, which is the space `cellFrame` is in.
+    private var windowSize: CGSize { UIApplication.shared.keyWindow?.bounds.size ?? .zero }
 
     var maxEntireHeight: CGFloat {
-        chatViewFrame.height - UIApplication.safeArea.top - UIApplication.safeArea.bottom
+        windowSize.height - UIApplication.safeArea.top - UIApplication.safeArea.bottom
     }
     
     /// Unwraps and returns our optional `UIFont` as a `Font` or `nil`
@@ -184,8 +184,9 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
             
             // The message and menu view
             messageMenuView()
+                .frame(width: cellFrame.width)
                 .frameGetter($messageMenuFrame)
-                .position(x: chatViewFrame.width / 2 + horizontalOffset, y: verticalOffset)
+                .position(x: cellFrame.midX, y: verticalOffset)
                 .opacity(messageMenuOpacity)
             
         }
@@ -256,11 +257,11 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
             
             /// Set our view state variables
             reactionSelectionBottomPadding = positionInUserGroup == .middle || positionInUserGroup == .last ? 4 : 0
-            reactionOverviewWidth = chatViewFrame.width - UIApplication.safeArea.leading - UIApplication.safeArea.trailing
+            reactionOverviewWidth = windowSize.width - UIApplication.safeArea.leading - UIApplication.safeArea.trailing
             reactionOverviewIsVisible = shouldShowReactionOverviewView
             reactionSelectionIsVisible = shouldShowReactionSelectionView
             menuIsVisible = true
-            verticalOffset = chatSize.height * 2
+            verticalOffset = windowSize.height * 2
             
             /// Kick off the background animation
             withAnimation(.easeInOut(duration: animationDuration)) {
@@ -277,24 +278,13 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
                 print("WARNING::ViewModel.MessageFrame not set")
                 viewModel.messageFrame = cellFrame
             }
-            
-            /// If we're in landscape mode, adjust the `horizontalOffset` appropriately
-            if chatSize.width > chatSize.height {
-                switch alignment {
-                case .left:
-                    horizontalOffset = UIApplication.safeArea.leading
-                case .right:
-                    horizontalOffset = -UIApplication.safeArea.trailing
-                }
-            }
+
             messageFrame = .init(
-                x: viewModel.messageFrame.origin.x + horizontalOffset,
-                y: cellFrame.maxY - (viewModel.messageFrame.height),
-                width: viewModel.messageFrame.width,
-                height: viewModel.messageFrame.height
+                x: cellFrame.minX,
+                y: cellFrame.maxY - liftedRowHeight,
+                width: cellFrame.width,
+                height: liftedRowHeight
             )
-            
-            messageTopPadding = 4
             
             /// Calculate our ReactionOverview height
             let rOHeight: CGFloat = reactionOverviewIsVisible ? reactionOverviewHeight : 0
@@ -359,7 +349,7 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
         case .initial, .prepare:
             return .greatestFiniteMagnitude
         case .original:
-            return messageFrame.midY - (messageTopPadding / 2)
+            return messageFrame.midY + (timestampHeight / 2)
         case .ready:
             if case .keyboard = previousState {
                 if case .scrollView = messageMenuStyle {
@@ -382,14 +372,14 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
             let mHeight: CGFloat = menuIsVisible ? calculateMessageMenuHeight(including: [.menu]) : 0
             let rOHeight: CGFloat = reactionOverviewIsVisible ? reactionOverviewHeight : 0
 
-            var ty: CGFloat = messageFrame.midY - (messageTopPadding / 2)
+            var ty: CGFloat = messageFrame.midY + (timestampHeight / 2)
 
             if (messageFrame.minY - rHeight) < UIApplication.safeArea.top + rOHeight {
                 let off = (UIApplication.safeArea.top + rOHeight) - (messageFrame.minY - rHeight)
                 /// We need to move the message down to make room for the views above it
                 ty += off
-            } else if messageFrame.maxY + mHeight > chatViewFrame.height - UIApplication.safeArea.bottom {
-                let off = messageFrame.maxY + mHeight + UIApplication.safeArea.bottom - chatViewFrame.height
+            } else if messageFrame.maxY + timestampHeight + mHeight > windowSize.height - UIApplication.safeArea.bottom {
+                let off = messageFrame.maxY + timestampHeight + mHeight + UIApplication.safeArea.bottom - windowSize.height
                 /// We need to move the message up to make room for the menu buttons below it
                 ty -= off
             }
@@ -437,9 +427,9 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
             
         case .dismiss:
             if didReact {
-                return messageFrame.midY - ((calculateMessageMenuHeight(including: [.reactionSelection])) / 2)
+                return messageFrame.midY + (timestampHeight / 2) - ((calculateMessageMenuHeight(including: [.reactionSelection])) / 2)
             } else {
-                return messageFrame.midY - (messageTopPadding / 2)
+                return messageFrame.midY + (timestampHeight / 2)
             }
         }
     }
@@ -456,7 +446,7 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
         for view in Set(views) {
             switch view {
             case .message:
-                height += messageFrame.height + messageTopPadding
+                height += messageFrame.height + timestampHeight
             case .menu:
                 height += menuStyle.height(menuHeight) + verticalSpacing
                 if case .scrollView = menuStyle { height += 8 }
@@ -490,6 +480,7 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
                     customReactions: reactions,
                     allowEmojiSearch: shouldAllowEmojiSearch,
                     alignment: alignment,
+                    rowFrame: cellFrame,
                     leadingPadding: leadingPadding,
                     trailingPadding: trailingPadding,
                     reactionClosure: handleOnReaction
@@ -501,8 +492,7 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
             }
             
             mainButton()
-                .frame(maxWidth: chatViewFrame.width - UIApplication.safeArea.leading - UIApplication.safeArea.trailing)
-                .offset(x: (alignment == .right) ? UIApplication.safeArea.trailing : -UIApplication.safeArea.leading)
+                .maxHeightGetter($liftedRowHeight)
                 .allowsHitTesting(false)
 
             Text(timestampText)
@@ -513,6 +503,7 @@ struct MessageMenu<MainButton: View, ActionEnum: MessageMenuAction>: View {
                 .padding(.bottom, 6)
                 .padding(.leading, leadingPadding)
                 .padding(.trailing, trailingPadding)
+                .maxHeightGetter($timestampHeight)
                 .allowsHitTesting(false)
             
             if menuIsVisible {
@@ -693,14 +684,14 @@ extension MessageMenu {
         Rectangle()
             .fill(.red)
             .opacity(0.3)
-            .frame(width: chatViewFrame.width, height: UIApplication.safeArea.top)
-            .position(x: chatViewFrame.midX, y: UIApplication.safeArea.top / 2)
+            .frame(width: windowSize.width, height: UIApplication.safeArea.top)
+            .position(x: windowSize.width / 2, y: UIApplication.safeArea.top / 2)
         // Bottom Safe Area
         Rectangle()
             .fill(.red)
             .opacity(0.3)
-            .frame(width: chatViewFrame.width, height: UIApplication.safeArea.bottom)
-            .position(x: chatViewFrame.midX, y: chatViewFrame.height - (UIApplication.safeArea.bottom / 2))
+            .frame(width: windowSize.width, height: UIApplication.safeArea.bottom)
+            .position(x: windowSize.width / 2, y: windowSize.height - (UIApplication.safeArea.bottom / 2))
     }
 }
 

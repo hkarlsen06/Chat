@@ -8,7 +8,6 @@ import SwiftUI
 struct ReactionSelectionView: View {
     
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.chatSize) private var chatSize
 
     static let maxSelectionRowWidth: CGFloat = 400
 
@@ -40,6 +39,8 @@ struct ReactionSelectionView: View {
     var customReactions: [ReactionType]?
     var allowEmojiSearch: Bool
     var alignment: MessageMenuAlignment
+    /// The lifted row's frame in the window. This view spans its width.
+    var rowFrame: CGRect
     var leadingPadding: CGFloat
     var trailingPadding: CGFloat
     var reactionClosure: ((ReactionType?) -> Void)
@@ -177,7 +178,7 @@ struct ReactionSelectionView: View {
             Color.clear.viewWidth(max(1, leadingPadding - 8))
             Spacer()
         } else {
-            let additionalPadding = max(0, chatSize.width - maxSelectionRowWidth - trailingPadding)
+            let additionalPadding = max(0, rowFrame.width - maxSelectionRowWidth - trailingPadding)
             Color.clear.viewWidth(additionalPadding + trailingPadding * 3)
         }
     }
@@ -188,7 +189,7 @@ struct ReactionSelectionView: View {
             Spacer()
             Color.clear.viewWidth(trailingPadding)
         } else {
-            let additionalPadding = max(0, chatSize.width - maxSelectionRowWidth - leadingPadding)
+            let additionalPadding = max(0, rowFrame.width - maxSelectionRowWidth - leadingPadding)
             Color.clear.viewWidth(additionalPadding + trailingPadding * 3)
         }
     }
@@ -287,17 +288,19 @@ struct ReactionSelectionView: View {
     /// - Note: If the messageFrame's width is equal to, or larger than, the Screens width then we skip the offset animation
     /// - Note: This also prevents the offset animation from occuring when the user uses a custom message builder
     private func getXOffset() -> CGFloat {
-        guard viewModel.messageFrame.width < chatSize.width else { return .leastNonzeroMagnitude }
+        guard viewModel.messageFrame.width < rowFrame.width else { return .leastNonzeroMagnitude }
+        let messageMinX = viewModel.messageFrame.minX - rowFrame.minX
+        let messageMaxX = viewModel.messageFrame.maxX - rowFrame.minX
         switch viewState {
         case .initial, .row:
             return .leastNonzeroMagnitude
         case .search, .picked:
             if alignment == .left {
-                let additionalPadding = max(0, chatSize.width - maxSelectionRowWidth - leadingPadding) - UIApplication.safeArea.leading
-                return -((chatSize.width - (additionalPadding + trailingPadding * 3) - (bubbleDiameter * 0.8)) - viewModel.messageFrame.maxX)
+                let additionalPadding = max(0, rowFrame.width - maxSelectionRowWidth - leadingPadding)
+                return -((rowFrame.width - (additionalPadding + trailingPadding * 3) - (bubbleDiameter * 0.8)) - messageMaxX)
             } else {
-                let additionalPadding = max(0, chatSize.width - maxSelectionRowWidth - trailingPadding) - UIApplication.safeArea.leading
-                return viewModel.messageFrame.minX - ((additionalPadding + trailingPadding * 3) + (bubbleDiameter * 0.8))
+                let additionalPadding = max(0, rowFrame.width - maxSelectionRowWidth - trailingPadding)
+                return messageMinX - ((additionalPadding + trailingPadding * 3) + (bubbleDiameter * 0.8))
             }
         }
     }
@@ -307,7 +310,7 @@ struct ReactionSelectionView: View {
     /// - Note: If the messageFrame's width is equal to, or larger than, the Screens width then we skip the offset animation
     /// - Note: This also prevents the offset animation from occuring when the user uses a custom message builder
     private func getYOffset() -> CGFloat {
-        guard viewModel.messageFrame.width < chatSize.width else { return .leastNonzeroMagnitude }
+        guard viewModel.messageFrame.width < rowFrame.width else { return .leastNonzeroMagnitude }
         switch viewState {
         case .initial, .row:
             return .leastNonzeroMagnitude
@@ -422,6 +425,7 @@ internal struct InteriorRadialShadow: ViewModifier {
             ],
             allowEmojiSearch: true,
             alignment: .left,
+            rowFrame: CGRect(x: 0, y: 0, width: 400, height: 100),
             leadingPadding: 20,
             trailingPadding: 20
         ) { selectedEmoji in
